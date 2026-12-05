@@ -1,0 +1,76 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: madf-postgres
+    environment:
+      POSTGRES_USER: madf
+      POSTGRES_PASSWORD: madf
+      POSTGRES_DB: madf
+    ports:
+      - "5432:5432"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U madf"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: madf-redis
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  madf:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: madf
+    ports:
+      - "${APP_PORT:-80}:80"
+    environment:
+      - DB_HOST=postgres
+      - DB_PORT=5432
+      - DB_USER=madf
+      - DB_PASSWORD=madf
+      - DB_NAME=madf
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - JWT_SECRET=${JWT_SECRET:-change-me-in-production}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_API_BASE=${LLM_API_BASE:-https://api.openai.com/v1}
+      - LLM_MODEL=${LLM_MODEL:-gpt-4o}
+      - TAVILY_API_KEY=${TAVILY_API_KEY:-}
+      - AUDIT_DB_HOST=postgres
+      - AUDIT_DB_PORT=5432
+      - AUDIT_DB_USER=madf_audit_ro
+      - AUDIT_DB_PASSWORD=madf_audit_ro
+      - AUDIT_DB_NAME=madf
+      - AUDIT_REDIS_HOST=redis
+      - AUDIT_REDIS_PORT=6379
+      - AUDIT_JWT_SECRET=${AUDIT_JWT_SECRET:-change-me-in-production}
+      - AUDIT_JWT_EXPIRE_MINUTES=240
+      - AUDIT_DEFAULT_ADMIN_USERNAME=${AUDIT_ADMIN_USERNAME:-admin}
+      - AUDIT_DEFAULT_ADMIN_PASSWORD=${AUDIT_ADMIN_PASSWORD:-audit123}
+      - AUDIT_ALLOWED_IPS=${AUDIT_ALLOWED_IPS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      - ADMIN_JWT_SECRET=${ADMIN_JWT_SECRET:-change-me-in-production}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - skills_data:/app/skills
+      - audit_archives:/var/audit/archives
+
+volumes:
+  pg_data:
+  skills_data:
+  audit_archives:
