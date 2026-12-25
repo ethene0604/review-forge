@@ -42,7 +42,7 @@ export function DeliveryHandoff({project}:{project:Archive}){
   }
   return <section className="space-y-3 rounded-2xl border border-[#ded8cd] bg-[#fffefb] p-5 text-sm">
     <button disabled={busy} onClick={()=>void submit('download')} className={button}>下载交付包 ZIP</button>
-    <p>包含需求、迭代计划、当前草案、评测摘要与人工记录。分享前请复核敏感信息。</p>
+    <p>包含需求、迭代计划、变更决策、当前草案、评测摘要与人工记录。分享前请复核敏感信息。</p>
     {project.next_id?<Link className={button} to={'/delivery/'+project.next_id}>查看下一轮</Link>:
       <details>
         <summary className="cursor-pointer font-semibold">规划第 {(project.iteration||1)+1} 轮迭代</summary>

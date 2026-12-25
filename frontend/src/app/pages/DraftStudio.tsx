@@ -66,7 +66,7 @@ export default function DraftStudio({current,history,readOnly,save,close,busy,er
     </div>
     <div ref={host} className="h-[52vh] min-h-48 overflow-hidden"/>
     <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-sm">
-      <span>{readOnly?'已通过，只读':'修改后请重新验证'} · {Array.from(draft[field]).length} / 8000</span>
+      <span>{readOnly?'当前草案只读':'修改后请重新验证'} · {Array.from(draft[field]).length} / 8000</span>
       {!readOnly && <button className={button+' bg-[#176453] text-white'} disabled={busy||!dirty||!valid} onClick={()=>save(draft)}>保存两份草案</button>}
     </div>
     {!valid && <p>请确保两份草案均非空且各不超过 8000 字符。</p>}

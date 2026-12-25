@@ -6,13 +6,13 @@ from datetime import datetime, timezone
 from typing import Annotated, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from agent_engine.impact import MAX_TASKS, Text, analyze_impact
 from agent_engine.knowledge import Source, grounding, profile
 from agent_engine.replay import Replay
 from agent_engine.structured import structured_call
 
-Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 
 
@@ -35,7 +35,14 @@ class Task(BaseModel):
 
 class Plan(BaseModel):
     goal: Text
-    tasks: list[Task] = Field(min_length=1, max_length=8)
+    tasks: list[Task] = Field(min_length=1, max_length=MAX_TASKS)
+
+
+class ChangeUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    index: int = Field(strict=True, ge=0)
+    implementation: Text
+    acceptance: Text
 
 
 class Draft(BaseModel):
@@ -54,7 +61,9 @@ class Action(BaseModel):
         "upload",
         "remove",
         "discover",
+        "record_interview",
         "plan",
+        "record_plan",
         "confirm",
         "assist",
         "edit",
@@ -62,11 +71,17 @@ class Action(BaseModel):
         "fail",
         "accept",
         "reopen",
+        "analyze_change",
+        "propose_change",
+        "approve_change",
+        "reject_change",
     ]
+    updates: list[ChangeUpdate] | None = Field(default=None, min_length=1, max_length=MAX_TASKS)
     source: Source | None = None
     revision: Revision | None = None
     replay: Replay | None = None
     note: Text | None = None
+    interview: Interview | None = None
     plan: Plan | None = None
     index: int | None = Field(default=None, ge=0)
 
@@ -122,7 +137,17 @@ def build_graph(call=structured_call):
         context["previous_draft"] = data["work"][i].get(role)
         context["last_replay"] = data["work"][i].get("scores", [None])[-1]
         context["feedback"] = [e for e in data["events"] if e["index"] == i and e["note"]][-3:]
-        result = await call(prompt + " 只提供待验证草案，不得声称已经执行。", context, Draft)
+        context["approved_changes"] = [
+            {"request": change["request"], "decision": change["note"]}
+            for change in data.get("changes", [])
+            if any(update["index"] == i for update in change["updates"])
+        ][-3:]
+        result = await call(
+            prompt
+            + " 以当前已确认的任务和验收条件为准，旧访谈、旧草案和历史记录仅供参考。只提供待验证草案，不得声称已经执行。",
+            context,
+            Draft,
+        )
         return {role: Draft.model_validate(result).content}
 
     async def develop(state):
@@ -145,39 +170,96 @@ def build_graph(call=structured_call):
         item.update(code=state["code"], tests=state["tests"])
         return {"project": data}
 
+    async def architecture(state):
+        return await analyze_impact(call, state["project"], state["command"].note, "architecture")
+
+    async def quality(state):
+        return await analyze_impact(call, state["project"], state["command"].note, "quality")
+
+    def route(state):
+        action = state["command"].action
+        if action == "assist":
+            return ["develop", "test_design"]
+        if action == "analyze_change":
+            return ["architecture", "quality"]
+        return action
+
     class GraphState(State, total=False):
         code: str
         tests: str
+        architecture: dict
+        quality: dict
 
     graph = StateGraph(GraphState)
-    for node in (discover, plan, develop, test_design, merge):
+    for node in (discover, plan, develop, test_design, merge, architecture, quality):
         graph.add_node(node)
-    graph.add_conditional_edges(
-        START,
-        lambda s: ["develop", "test_design"] if s["command"].action == "assist" else s["command"].action,
-    )
+    graph.add_conditional_edges(START, route)
     graph.add_edge(["develop", "test_design"], "merge")
-    for node in ("discover", "plan", "merge"):
+    for node in ("discover", "plan", "merge", "architecture", "quality"):
         graph.add_edge(node, END)
     return graph.compile()
 
 
 workflow = build_graph()
+PROPOSALS = {"propose_change", "analyze_change"}
+DECISIONS = {"approve_change", "reject_change"}
 ALLOWED = {
-    "new": {"discover", "upload", "remove"},
-    "clarify": {"plan"},
+    "new": {"discover", "record_interview", "upload", "remove"},
+    "clarify": {"plan", "record_plan"},
     "review": {"confirm", "plan"},
-    "build": {"assist", "edit", "score", "pass", "fail", "reopen"},
-    "verify": {"accept", "reopen"},
+    "build": {"assist", "edit", "score", "pass", "fail", "reopen"} | PROPOSALS,
+    "verify": {"accept", "reopen"} | PROPOSALS,
     "done": set(),
 }
 
 
+def decide_change(data, cmd, at):
+    proposal = data.pop("pending_change")
+    approved = cmd.action == "approve_change"
+    updates = []
+    if approved:
+        require(cmd.updates, "请选择受影响任务")
+        seen = set()
+        for update in cmd.updates:
+            i = update.index
+            require(i < len(data["work"]) and i not in seen, "任务不存在或重复")
+            seen.add(i)
+            task = data["plan"]["tasks"][i]
+            after = update.model_dump(exclude={"index"})
+            before = {key: task[key] for key in after}
+            require(before != after, "受影响任务的实现路径或验收条件必须有改动")
+            updates.append({"index": i, "before": before, "after": after})
+            task.update(after)
+            item = data["work"][i]
+            item["status"] = "pending"
+            if item.get("scores"):
+                item["needs_replay"] = True
+        data["stage"] = "build"
+    data.setdefault("changes", []).append(
+        {
+            "request": proposal["request"],
+            "proposal_version": proposal["version"],
+            "version": cmd.version + 1,
+            "decision": "approved" if approved else "rejected",
+            "note": cmd.note,
+            "updates": updates,
+            "at": at,
+        }
+    )
+
+
 async def advance(data, cmd, graph=workflow):
     action = cmd.action
-    require(action in ALLOWED[data["stage"]], "当前阶段不支持此操作")
+    allowed = ALLOWED[data["stage"]]
+    if data.get("pending_change") and data["stage"] in {"build", "verify"}:
+        require(action in DECISIONS, "请先批准或驳回待评审变更")
+    else:
+        require(action in allowed, "当前阶段不支持此操作")
+    require(action == "approve_change" or cmd.updates is None, "只有批准变更时可修改任务")
     data = deepcopy(data)
-    if action in {"plan", "pass", "fail", "accept", "reopen"}:
+    if action in PROPOSALS | DECISIONS:
+        require(cmd.note, "请填写变更要求或决策意见")
+    if action in {"plan", "record_plan", "pass", "fail", "accept", "reopen"}:
         require(cmd.note, "请填写答复、验证记录或验收意见")
     if action in {"assist", "edit", "score", "pass", "fail", "reopen"}:
         require(cmd.index is not None and cmd.index < len(data["work"]), "任务不存在")
@@ -190,7 +272,16 @@ async def advance(data, cmd, graph=workflow):
         previous = {k: item[k] for k in ("code", "tests")}
         previous.update(origin=item.get("origin", "assist"), version=item.get("version", cmd.version))
         item["history"] = [*item.get("history", []), previous][-5:]
-    if action == "score":
+    at = datetime.now(timezone.utc).isoformat()
+    if action in PROPOSALS:
+        advice = {role: {"summary": "", "suggestions": []} for role in ("architecture", "quality")}
+        if action == "analyze_change":
+            result = await asyncio.wait_for(graph.ainvoke({"project": data, "command": cmd}), timeout=85)
+            advice = {role: result[role] for role in advice}
+        data["pending_change"] = {"request": cmd.note, "version": cmd.version + 1, **advice}
+    elif action in DECISIONS:
+        decide_change(data, cmd, at)
+    elif action == "score":
         require(cmd.replay, "请导入实测记录")
         baseline = {row.id: row.expected for row in cmd.replay.rows}
         require(item.setdefault("baseline", baseline) == baseline, "样例 ID 和预期结果须与首轮一致")
@@ -219,11 +310,19 @@ async def advance(data, cmd, graph=workflow):
         sources = data.get("sources", [])
         require(any(s["name"] == cmd.note for s in sources), "资料不存在")
         data["sources"] = [s for s in sources if s["name"] != cmd.note]
+    elif action == "record_interview":
+        require(cmd.interview, "请填写用户故事和访谈问题")
+        data.update(interview=cmd.interview.model_dump(), stage="clarify")
+    elif action == "record_plan":
+        require(cmd.plan, "请填写迭代目标和任务")
+        data.update(answers=cmd.note, plan=cmd.plan.model_dump(), stage="review")
     elif action in {"discover", "plan", "assist"}:
         result = await asyncio.wait_for(graph.ainvoke({"project": data, "command": cmd}), timeout=85)
         data = result["project"]
     elif action == "confirm":
         require(cmd.plan, "请确认迭代范围")
+        if cmd.note:
+            data["answers"] = cmd.note
         data["plan"] = cmd.plan.model_dump()
         data["work"] = [{"status": "pending"} for _ in cmd.plan.tasks]
         data["stage"] = "build"
@@ -246,7 +345,7 @@ async def advance(data, cmd, graph=workflow):
             "action": action,
             "index": cmd.index,
             "note": cmd.source.name if action == "upload" else cmd.note,
-            "at": datetime.now(timezone.utc).isoformat(),
+            "at": at,
         }
     )
     return data

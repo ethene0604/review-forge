@@ -1,5 +1,6 @@
 """Use real HTTP routes, SQL snapshots and graph with deterministic model responses."""
 
+import asyncio
 import io
 import json
 import os
@@ -197,3 +198,236 @@ async def test_edits_and_history():
         await advance(data, cmd.model_copy(update={"index": 1}))
     with pytest.raises(InvalidAction):
         await advance(data, cmd)
+
+
+@pytest.fixture
+async def change_step(api):
+    client, path, _ = api
+    version = 0
+
+    async def step(action, expected=200, **fields):
+        nonlocal version
+        body = {"action": action, "version": version, **fields}
+        response = await client.post(path + "/actions", json=body)
+        assert response.status_code == expected, response.text
+        if expected == 200:
+            version += 1
+            data = response.json()["data"]
+            assert data["version"] == version
+            return data
+
+    await step("propose_change", 409, note="计划尚未确认")
+    await step("discover")
+    await step("plan", note="只读")
+    extra = {"title": "导出", "implementation": "CSV", "acceptance": "含表头"}
+    await step("confirm", plan={**PLAN, "tasks": [*PLAN["tasks"], extra]})
+    return step
+
+
+async def test_change_reopens_only_affected_work_and_exports_decision(api, change_step):
+    client, path, _ = api
+    step = change_step
+    row = {"id": "empty", "expected": "0", "actual": "0", "latency_ms": 20, "tokens": 2}
+    await step("assist", index=0)
+    await step("edit", index=0, revision={"code": "查询视图", "tests": "验证零库存"})
+    await step("score", index=0, replay={"rows": [row]})
+    await step("pass", index=0, note="库存通过")
+    before = await step("pass", index=1, note="导出通过")
+    assert before["stage"] == "verify"
+    await step("propose_change", 409)
+    pending = await step("propose_change", note="按仓过滤")
+    assert pending["pending_change"]["request"] == "按仓过滤"
+    assert pending["pending_change"]["version"] == pending["version"]
+    assert pending["work"] == before["work"] and pending["plan"] == before["plan"]
+    await step("accept", 409, note="试图跳过审批")
+    await step("reopen", 409, index=1, note="审批中")
+    await step("propose_change", 409, note="覆盖申请")
+    update = {"index": 0, "implementation": "按仓查询", "acceptance": "仅返回本仓数量"}
+    unchanged = {"index": 0, "implementation": "视图", "acceptance": "返回数量"}
+    await step("approve_change", 409, updates=[update])
+    await step("reject_change", 409, note="不能在驳回时修改范围", updates=[update])
+    await step("approve_change", 422, updates=[], note="空变更")
+    for invalid in ({**update, "index": 2}, update):
+        await step("approve_change", 409, updates=[update, invalid], note="无效批次")
+    await step("approve_change", 409, updates=[unchanged], note="无变化")
+    approved = await step("approve_change", note="客户确认", updates=[update])
+    assert "pending_change" not in approved and approved["stage"] == "build"
+    assert approved["work"][0] == {**before["work"][0], "status": "pending", "needs_replay": True}
+    assert approved["work"][1] == before["work"][1]
+    assert approved["plan"]["tasks"][1] == before["plan"]["tasks"][1]
+    assert approved["plan"]["tasks"][0] == {
+        "title": "库存",
+        "implementation": "按仓查询",
+        "acceptance": "仅返回本仓数量",
+    }
+    await step("accept", 409, note="旧结论")
+    await step("pass", 409, index=0, note="未重测")
+    await step("score", 409, index=0, replay={"rows": [{**row, "expected": "1"}]})
+    await step("score", index=0, replay={"rows": [row]})
+    await step("accept", 409, note="未人工复核")
+    await step("pass", index=0, note="按仓查询通过")
+    await step("accept", note="复验完成")
+    await step("propose_change", 409, note="已归档")
+    with ZipFile(io.BytesIO((await client.get(path + "/bundle")).content)) as package:
+        (decision,) = json.loads(package.read("changes.json"))
+        assert decision["decision"] == "approved" and decision["request"] == "按仓过滤"
+        assert decision["note"] == "客户确认" and decision["version"] == approved["version"]
+        (diff,) = decision["updates"]
+        assert diff["index"] == 0 and diff["before"]["acceptance"] == "返回数量"
+        assert diff["after"]["acceptance"] == "仅返回本仓数量"
+
+
+async def test_parallel_change_analysis_and_rejection(api, change_step, monkeypatch):
+    _, _, app = api
+    step = change_step
+    barrier = asyncio.Barrier(2)
+    suggestion = {"index": 1, "reason": "导出格式限制", "proposal": "增加格式选择"}
+
+    async def analyze(prompt, context, schema):
+        await asyncio.wait_for(barrier.wait(), timeout=3)
+        assert context["change_request"] == "新增 XLSX"
+        assert [(t["index"], t["status"]) for t in context["tasks"]] == [(0, "passed"), (1, "pending")]
+        if prompt.startswith("交付架构师"):
+            return {"summary": "导出受影响", "suggestions": [suggestion]}
+        assert prompt.startswith("测试工程师")
+        return {"summary": "无需变更", "suggestions": []}
+
+    monkeypatch.setattr(delivery, "advance", partial(advance, graph=build_graph(analyze)))
+    before = await step("pass", index=0, note="库存核对完成")
+    pending = await step("analyze_change", note="新增 XLSX")
+    proposal = pending["pending_change"]
+    assert proposal["architecture"]["suggestions"] == [suggestion]
+    assert proposal["quality"]["suggestions"] == []
+    await step("pass", 409, index=1, note="审批中")
+    await step("reject_change", 409, note="过期决定", version=before["version"])
+    await step("reject_change", 409)
+    with monkeypatch.context() as other:
+        other.setitem(app.dependency_overrides, delivery.require_user, lambda: str(uuid4()))
+        await step("reject_change", 404, note="越权")
+    rejected = await step("reject_change", note="延期")
+    assert "pending_change" not in rejected and rejected["stage"] == before["stage"]
+    assert rejected["plan"] == before["plan"] and rejected["work"] == before["work"]
+    assert rejected["changes"][-1]["decision"] == "rejected"
+    assert rejected["changes"][-1]["updates"] == []
+    await step("pass", index=1, note="按原计划验证")
+
+
+@pytest.mark.parametrize("indices", [[2], [1, 1], None], ids=["out-of-range", "duplicate", "model-error"])
+async def test_failed_change_analysis_preserves_snapshot(api, change_step, monkeypatch, indices):
+    client, path, _ = api
+
+    async def analyze(prompt, context, schema):
+        if prompt.startswith("交付架构师"):
+            return {"summary": "分析完成", "suggestions": []}
+        if indices is None:
+            raise RuntimeError("模型不可用")
+        suggestions = [{"index": i, "reason": "格式", "proposal": "兼容 CSV"} for i in indices]
+        return {"summary": "需要调整", "suggestions": suggestions}
+
+    monkeypatch.setattr(delivery, "advance", partial(advance, graph=build_graph(analyze)))
+    before = (await client.get(path)).json()["data"]
+    await change_step("analyze_change", 502, note="新增 XLSX")
+    assert (await client.get(path)).json()["data"] == before
+    await change_step("propose_change", note="改用人工评估")
+
+
+async def test_slow_change_analysis_cannot_overwrite_newer_proposal(api, change_step, monkeypatch):
+    client, path, _ = api
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def analyze(prompt, context, schema):
+        started.set()
+        await release.wait()
+        return {"summary": "无需变更", "suggestions": []}
+
+    monkeypatch.setattr(delivery, "advance", partial(advance, graph=build_graph(analyze)))
+    async with asyncio.TaskGroup() as tasks:
+        tasks.create_task(change_step("analyze_change", 409, note="较早的请求"))
+        await asyncio.wait_for(started.wait(), timeout=3)
+        pending = await change_step("propose_change", note="人工提交")
+        release.set()
+    assert (await client.get(path)).json()["data"] == pending
+
+
+async def test_manual_delivery_and_minimal_project_summary(api, monkeypatch):
+    client, path, _ = api
+
+    async def no_model(*args):
+        pytest.fail("manual flow attempted to call a model")
+
+    monkeypatch.setattr(delivery, "advance", partial(advance, graph=build_graph(no_model)))
+
+    async def step(action, status=200, **fields):
+        project = (await client.get(path)).json()["data"]
+        payload = {"action": action, "version": project["version"], **fields}
+        r = await client.post(path + "/actions", json=payload)
+        assert r.status_code == status, r.text
+        if status != 200:
+            assert (await client.get(path)).json()["data"] == project
+        else:
+            return r.json()["data"]
+
+    async def summary():
+        (row,) = (await client.get("delivery")).json()["data"]
+        assert set(row) == {"id", "title", "stage", "iteration", "updated_at", "pending_change", "progress"}
+        assert row["iteration"] == 1
+        return row
+
+    assert (await summary())["progress"]["total"] == 0
+    await step("record_plan", 409, note="跳过访谈", plan=PLAN)
+    await step("record_interview", 422, interview={"story": "查库存", "questions": [" "]})
+    interview = {"story": "销售确认可用数量", "questions": ["数据范围？", "能否写入？"]}
+    assert (await step("record_interview", interview=interview))["stage"] == "clarify"
+    await step("record_plan", 409, plan=PLAN)
+    await step("record_plan", 409, note="全仓只读")
+    await step("confirm", 409, plan=PLAN)
+    plan = {**PLAN, "tasks": [dict(PLAN["tasks"][0], title=f"仓库 {i}") for i in range(8)]}
+    review = await step("record_plan", note="全仓只读", plan=plan)
+    assert review["stage"] == "review" and review["interview"] == interview
+    assert review["answers"] == "全仓只读" and "work" not in review
+    locked = await step("confirm", plan=plan, note="客户更正为八个仓库只读")
+    assert locked["answers"] == "客户更正为八个仓库只读"
+    await step("record_plan", 409, note="覆盖", plan=PLAN)
+    await step("pass", index=0, note="已复核")
+    row = {"id": "row", "expected": "5", "actual": "5", "latency_ms": 3, "tokens": 1}
+    await step("score", index=7, replay={"rows": [row]})
+    await step("fail", index=7, note="仓库条件缺失")
+    await step("propose_change", note="补充仓库范围")
+    pending = await summary()
+    assert pending["pending_change"] is True
+    assert pending["progress"] == {"total": 8, "passed": 1, "failed": 1, "replay_due": 1}
+    await step("reject_change", note="按原要求修复")
+    await step("edit", index=7, revision={"code": "按仓库过滤", "tests": "验证库存"})
+    await step("score", index=7, replay={"rows": [row]})
+    for i in range(1, 8):
+        await step("pass", index=i, note="通过")
+    ready = await summary()
+    assert ready["pending_change"] is False and ready["stage"] == "verify"
+    assert ready["progress"] == {"total": 8, "passed": 8, "failed": 0, "replay_due": 0}
+    await step("accept", note="确认交付")
+    await step("record_interview", 409, interview=interview)
+    child_id = (await client.post(path + "/next", json=BRIEF)).json()["data"]["id"]
+    rows = (await client.get("delivery")).json()["data"]
+    assert {r["id"]: r["iteration"] for r in rows} == {child_id: 2, path.split("/")[-1]: 1}
+
+
+async def test_draft_context_only_carries_approved_changes_for_current_task(api, change_step, monkeypatch):
+    contexts = []
+
+    async def draft(prompt, context, schema):
+        contexts.append(context)
+        return {"content": "修订草案"}
+
+    monkeypatch.setattr(delivery, "advance", partial(advance, graph=build_graph(draft)))
+    await change_step("propose_change", note="取消导出")
+    await change_step("reject_change", note="保留")
+    await change_step("propose_change", note="按仓过滤")
+    update = {"index": 0, "implementation": "按仓查询", "acceptance": "仅返回本仓数量"}
+    await change_step("approve_change", note="客户同意", updates=[update])
+    await change_step("assist", index=0)
+    await change_step("assist", index=1)
+    assert len(contexts) == 4
+    for ctx in contexts[:2]:
+        assert ctx["current_task"]["acceptance"] == "仅返回本仓数量"
+        assert ctx["approved_changes"] == [{"request": "按仓过滤", "decision": "客户同意"}]
+    assert all(not ctx["approved_changes"] for ctx in contexts[2:])
