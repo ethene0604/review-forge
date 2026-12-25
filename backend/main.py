@@ -13,6 +13,7 @@ from backend.services.admin import router as admin_router
 from backend.services.character import router as character_router
 from backend.services.discussion import router as discussion_router
 from backend.services.evaluation import router as evaluation_router
+from backend.services.delivery import router as delivery_router
 from backend.services.realtime import router as realtime_router
 from backend.services.user import router as user_router
 
@@ -51,6 +52,7 @@ app.include_router(character_router)
 app.include_router(discussion_router)
 app.include_router(realtime_router)
 app.include_router(evaluation_router)
+app.include_router(delivery_router)
 
 
 @app.get("/api/v1/health")

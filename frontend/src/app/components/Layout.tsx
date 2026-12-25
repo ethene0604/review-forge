@@ -9,6 +9,7 @@ import {
   LayoutDashboard,
   Loader2,
   House,
+  PanelsTopLeft,
 } from "lucide-react";
 import { useAuth } from "../store/auth";
 
@@ -37,6 +38,7 @@ export function Layout() {
   };
 
   const navItems = [
+    { to: "/delivery", icon: <PanelsTopLeft size={20} />, label: "FDE 交付工作台" },
     { to: "/evaluations", icon: <Library size={20} />, label: "企业方案评估" },
     { to: "/dashboard", icon: <LayoutDashboard size={20} />, label: "仪表盘" },
     { to: "/discussions", icon: <MessageSquare size={20} />, label: "讨论管理" },
@@ -56,7 +58,7 @@ export function Layout() {
     <div className="flex h-screen bg-[#f6f3ec] font-sans text-[#1d1a16]">
       <aside className="flex w-[76px] shrink-0 flex-col border-r border-[#2f281f] bg-[#1d1a16] text-[#e8dec9] shadow-[18px_0_60px_rgba(29,26,22,0.12)] md:w-64">
         <div className="flex h-16 items-center border-b border-white/10 px-4 md:px-6">
-          <Link to="/evaluations" className="flex min-w-0 items-center gap-3 text-[#f0d9ad] transition-colors hover:text-white">
+          <Link to="/delivery" className="flex min-w-0 items-center gap-3 text-[#f0d9ad] transition-colors hover:text-white">
             <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[#f0d9ad] text-[#1d1a16]">
               <Sparkles size={19} />
             </span>

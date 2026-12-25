@@ -25,7 +25,7 @@ class Settings(BaseSettings):
 
     @property
     def db_url_sync(self) -> str:
-        return f"postgresql://{self.db_user}:{self.db_password}@{self.db_host}:{self.db_port}/{self.db_name}"
+        return f"postgresql+psycopg2://{self.db_user}:{self.db_password}@{self.db_host}:{self.db_port}/{self.db_name}"
 
     # ── Redis ──
     redis_host: str = "localhost"

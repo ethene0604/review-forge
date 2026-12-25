@@ -37,6 +37,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+mcp = ["mcp>=1.26,<2"]
 dev = [
     "aiosqlite>=0.20",
     "pytest>=8.0.0",

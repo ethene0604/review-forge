@@ -13,6 +13,7 @@ The agent loads nuwa-skill through deepagents' skills system, which:
 """
 
 import itertools
+import logging
 import os
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -24,6 +25,8 @@ from langchain_core.rate_limiters import InMemoryRateLimiter
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import MemorySaver
 from tavily import TavilyClient
+
+logger = logging.getLogger(__name__)
 
 
 def create_nvwa_agent(
@@ -61,9 +64,9 @@ def create_nvwa_agent(
             os.environ["LANGSMITH_ENDPOINT"] = os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com")
             os.environ["LANGSMITH_API_KEY"] = langsmith_api_key
             os.environ["LANGSMITH_PROJECT"] = os.getenv("LANGSMITH_PROJECT", "nvwa-agent")
-            print("✅ LangSmith tracing enabled - check https://smith.langchain.com/")
+            logger.info("LangSmith tracing enabled")
         else:
-            print("⚠️  LANGSMITH_API_KEY not set - tracing disabled")
+            logger.info("LANGSMITH_API_KEY not set; tracing disabled")
 
     # Set API key and base URL from environment if not provided
     if not api_key:
@@ -100,7 +103,7 @@ def create_nvwa_agent(
     skill_source_path = current_dir / "nuwa_source"
 
     if not skill_source_path.exists():
-        print(f"⚠️  Warning: nuwa_source directory not found at {skill_source_path}")
+        logger.warning("Skill source directory not found: %s", skill_source_path)
         skills_list = None
         backend = None
     else:
@@ -110,9 +113,9 @@ def create_nvwa_agent(
         else:
             skills_list = [str(skill_source_path)]
         backend = FilesystemBackend(root_dir=backend_root, virtual_mode=True)
-        print(f"✅ Loading skills from {skill_source_path}/ (contains nuwa-skill)")
+        logger.info("Loading skills from %s", skill_source_path)
         if root_dir:
-            print(f"   Output root: {root_dir}")
+            logger.info("Output root: %s", root_dir)
 
     # Default system prompt for nvwa agent
     default_prompt = """你是女娲智能体，通过 12 个专业子 Agent 执行 5 阶段蒸馏流水线。
@@ -133,9 +136,7 @@ def create_nvwa_agent(
     tavily_api_keys = [k.strip() for k in tavily_api_keys_str.replace(";", ",").split(",") if k.strip()]
 
     if not tavily_api_keys:
-        print("⚠️  TAVILY_API_KEY not set - web search will not be available")
-        print("   Get your API key at: https://tavily.com")
-        print("   Tip: Set multiple keys for load balancing: TAVILY_API_KEY='key1,key2,key3'")
+        logger.warning("TAVILY_API_KEY not set; web search is unavailable")
         search_tools = []
     else:
         # Create multiple clients (one per key) and cycle through them for load balancing
@@ -195,7 +196,7 @@ def create_nvwa_agent(
             raise RuntimeError(f"All {max_attempts} Tavily API keys failed. Last error: {last_error}")
 
         search_tools = [internet_search]
-        print(f"✅ Tavily web search enabled with {len(tavily_api_keys)} API key(s) (load balanced)")
+        logger.info("Tavily web search enabled with %d API key(s)", len(tavily_api_keys))
 
     # Define specialized subagents for nuwa skill's multi-phase workflow
     # Phase 1: 6 research agents (parallel information gathering)

@@ -4,13 +4,19 @@
 
 <h1 align="center">MADF — Multi-Agent Discussion Framework</h1>
 
-让 AI 角色坐在一张圆桌上自由辩论——你只需抛出问题。
+面向 FDE 工程师的多智能体交付工作台，保留企业方案评估和圆桌讨论。
 
 [![CI/CD](https://img.shields.io/github/actions/workflow/status/dongyu23/MADF-Multi-Agent-Discussion-Framework/ci.yml?branch=main)](https://github.com/dongyu23/MADF-Multi-Agent-Discussion-Framework/actions)
 [![Docker Pulls](https://img.shields.io/docker/pulls/frozenfish717/madf)](https://hub.docker.com/r/frozenfish717/madf)
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 ## 这是什么？
+
+### FDE 交付工作台
+
+当前源码默认进入 `/delivery`。从客户原话开始，生成访谈问题、确认可编辑的迭代计划、并行起草代码和测试，记录人工验证结果及交付意见。原有功能仍可通过 `/evaluations` 和 `/discussions` 访问。
+
+本地开发先执行 `alembic upgrade head`。生成需要支持工具调用的模型，使用前请将客户资料和测试记录脱敏。参见 [首轮迭代与验证说明](docs/fde-sprint-01.md)。以下预构建镜像未验证包含该功能，请使用当前源码构建。
 
 ### 企业方案评估工作台
 

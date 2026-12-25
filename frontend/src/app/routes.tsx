@@ -4,7 +4,7 @@ import { Layout } from "./components/Layout";
 export const router = createBrowserRouter([
   {
     path: "/",
-    loader: () => redirect('/evaluations'),
+    loader: () => redirect('/delivery'),
   },
   {
     path: "/roundtable-showcase",
@@ -22,6 +22,7 @@ export const router = createBrowserRouter([
     path: "/",
     Component: Layout,
     children: [
+      { path: "delivery/:id?", lazy: () => import("./pages/Delivery").then(m => ({ Component: m.Delivery })) },
       { path: "evaluations", lazy: () => import("./pages/Evaluations").then(m => ({ Component: m.Evaluations })) },
       { path: "evaluations/:id", lazy: () => import("./pages/Evaluations").then(m => ({ Component: m.Evaluations })) },
       { path: "dashboard", lazy: () => import("./pages/Dashboard").then(m => ({ Component: m.Dashboard })) },

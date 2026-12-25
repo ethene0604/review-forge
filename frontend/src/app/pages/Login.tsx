@@ -18,7 +18,7 @@ export function Login({ initialMode = "login" }: { initialMode?: AuthMode }) {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
 
-  const redirect = searchParams.get("redirect") || "/evaluations";
+  const redirect = searchParams.get("redirect") || "/delivery";
   const encodedRedirect = encodeURIComponent(redirect);
 
   const handleSubmit = async (e: React.FormEvent) => {
