@@ -41,7 +41,7 @@ export function Layout() {
     { to: "/delivery", icon: <PanelsTopLeft size={20} />, label: "FDE 交付工作台" },
     { to: "/evaluations", icon: <Library size={20} />, label: "企业方案评估" },
     { to: "/dashboard", icon: <LayoutDashboard size={20} />, label: "仪表盘" },
-    { to: "/discussions", icon: <MessageSquare size={20} />, label: "讨论管理" },
+    { to: "/discussions", icon: <MessageSquare size={20} />, label: "圆桌讨论" },
     { to: "/characters", icon: <Users size={20} />, label: "我的角色" },
     { to: "/gallery", icon: <Library size={20} />, label: "技能画廊" },
   ];
@@ -100,10 +100,10 @@ export function Layout() {
           <Link
             to="/"
             className="mb-1 flex w-full items-center justify-center gap-3 rounded-lg px-3 py-2.5 text-sm font-semibold text-[#cdbfa9] transition hover:bg-white/8 hover:text-white md:justify-start"
-            title="评估首页"
+            title="交付首页"
           >
             <House size={20} />
-            <span className="hidden md:inline">评估首页</span>
+            <span className="hidden md:inline">交付首页</span>
           </Link>
           <button
             onClick={handleLogout}

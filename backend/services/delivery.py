@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from agent_engine.delivery import Action, Brief, InvalidAction, advance
 from agent_engine.handoff import bundle
+from agent_engine.impact import MAX_TASKS
 from agent_engine.project_tools import ToolRequest, invoke
 from backend.core.responses import Result
 from backend.deps import get_db, require_user
@@ -36,14 +37,42 @@ async def create(brief: Brief, user_id: str = Depends(require_user), db: AsyncSe
 
 @router.get("")
 async def projects(user_id: str = Depends(require_user), db: AsyncSession = Depends(get_db)):
+    # Project only bounded scalar paths. Drafts, baselines and source bodies stay in the database.
+    data = Project.data
     query = (
         select(
-            Project.id, Project.title, Project.data["stage"].as_string().label("stage"), Project.updated_at
+            Project.id,
+            Project.title,
+            Project.updated_at,
+            data["stage"].as_string().label("stage"),
+            data["iteration"].as_integer().label("iteration"),
+            data[("pending_change", "version")].as_integer().is_not(None).label("pending_change"),
+            *(data[("work", i, "status")].as_string().label(f"status_{i}") for i in range(MAX_TASKS)),
+            *(data[("work", i, "needs_replay")].as_boolean().label(f"replay_{i}") for i in range(MAX_TASKS)),
         )
         .where(owned(user_id))
         .order_by(Project.updated_at.desc())
     )
-    return Result.ok([dict(row) for row in (await db.execute(query)).mappings()])
+    rows = []
+    for row in (await db.execute(query)).mappings():
+        statuses = [row[f"status_{i}"] for i in range(MAX_TASKS)]
+        rows.append(
+            {
+                "id": row.id,
+                "title": row.title,
+                "updated_at": row.updated_at,
+                "stage": row.stage,
+                "iteration": row.iteration or 1,
+                "pending_change": row.pending_change,
+                "progress": {
+                    "total": sum(status is not None for status in statuses),
+                    "passed": statuses.count("passed"),
+                    "failed": statuses.count("failed"),
+                    "replay_due": sum(bool(row[f"replay_{i}"]) for i in range(MAX_TASKS)),
+                },
+            }
+        )
+    return Result.ok(rows)
 
 
 async def snapshot(db, project_id, user_id):

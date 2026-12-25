@@ -33,6 +33,9 @@ def bundle(project: dict) -> bytes:
                 prefix + "verification.json",
                 {k: item[k] for k in ("status", "version", "origin", "scores") if k in item},
             )
+        if project.get("changes"):
+            write("changes.json", project["changes"])
+            manifest["files"].append("changes.json")
         write("manifest.json", manifest)
         write(
             "decisions.json",

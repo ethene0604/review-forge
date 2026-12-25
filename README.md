@@ -14,9 +14,14 @@
 
 ### FDE 交付工作台
 
-当前源码默认进入 `/delivery`。从客户原话开始，生成访谈问题、确认可编辑的迭代计划、并行起草代码和测试，记录人工验证结果及交付意见。原有功能仍可通过 `/evaluations` 和 `/discussions` 访问。
+登录后默认进入 `/delivery`。驻场工程师可以按项目、阶段和待办筛选工作，查看当前轮次、验证进度和下一步操作。企业方案评估和圆桌讨论分别位于 `/evaluations` 和 `/discussions`。
 
-本地开发先执行 `alembic upgrade head`。生成需要支持工具调用的模型，使用前请将客户资料和测试记录脱敏。参见 [首轮迭代与验证说明](docs/fde-sprint-01.md)。以下预构建镜像未验证包含该功能，请使用当前源码构建。
+1. 录入客户原话并导入脱敏资料。业务分析师和交付架构师可协助访谈与规划，也可手动录入纪要、制定计划。
+2. 人工确认范围后，开发和测试工程师并行起草方案。FDE 可编辑草案、导入实测结果、记录人工验证。
+3. 客户临时调整要求时，可请架构师和测试工程师并行评估影响。FDE 批准后，只重验受影响的任务。
+4. 全部通过后，由 FDE 记录验收意见、下载交付包并发起下一轮。
+
+本地开发先确认数据库目标并执行 `alembic upgrade head`。仅智能体生成需要支持工具调用的模型。请先脱敏客户资料和测试记录。参见 [FDE 操作与验收指南](docs/fde-delivery.md) 和 [迭代记录](docs/fde-iterations.md)。以下预构建镜像未验证包含该功能，请使用当前源码构建。
 
 ### 企业方案评估工作台
 
@@ -129,11 +134,21 @@ uvicorn audit_backend.main:app --reload --port 8001
 
 ## API 概览
 
-所有接口前缀 `/api/v1/`，统一响应结构 `{code, message, data}`。
+所有接口前缀 `/api/v1/`。常规成功响应使用 `{code, message, data}`，下载与事件流接口直接返回对应内容。
 
 ```
 POST   /auth/register                  注册
 POST   /auth/login                     登录
+GET    /delivery                       交付项目、轮次与进度
+POST   /delivery                       创建交付项目
+GET    /delivery/{id}                  当前交付快照
+POST   /delivery/{id}/actions          访谈、计划、开发、变更和验收
+POST   /delivery/{id}/tools            项目只读工具
+GET    /delivery/{id}/tool-runs        工具调用记录
+GET    /delivery/{id}/bundle           下载归档交付包
+POST   /delivery/{id}/next             创建下一轮
+GET    /evaluations                    企业方案评估列表
+POST   /evaluations                    创建企业方案评估
 GET    /characters                     角色列表
 POST   /characters                     创建角色
 POST   /characters/{id}/generate       生成 Skill
